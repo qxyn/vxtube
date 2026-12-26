@@ -166,3 +166,129 @@ dialog .row { display: flex; justify-content: space-between; gap: 10px; margin-t
   main { padding: 14px; }
   .grid { grid-template-columns: 1fr; }
 }
+
+@property --ring-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ring-spin {
+  to { --ring-angle: 360deg; }
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+header {
+  background: rgba(16, 16, 16, 0.55);
+  backdrop-filter: blur(18px) saturate(1.6);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+#search-form {
+  position: relative;
+  border-radius: 999px;
+  padding: 1.5px;
+  background: transparent;
+  transition: background 0.35s ease, box-shadow 0.35s ease;
+}
+#search-form:focus-within {
+  background: conic-gradient(from var(--ring-angle), transparent 0deg, var(--accent) 70deg, transparent 150deg, rgba(225, 6, 0, 0.35) 240deg, transparent 330deg);
+  animation: ring-spin 2.6s linear infinite;
+  box-shadow: 0 0 0 1px rgba(225, 6, 0, 0.25), 0 8px 28px rgba(225, 6, 0, 0.12);
+}
+#search-input {
+  border-color: transparent;
+  background: rgba(28, 28, 28, 0.72);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  transition: background 0.3s ease;
+}
+#search-input:focus { outline: none; background: rgba(24, 24, 24, 0.92); }
+#search-form button {
+  background: rgba(28, 28, 28, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+button, select, nav a, .logo {
+  transition: background-color 0.22s ease, border-color 0.22s ease, color 0.22s ease, transform 0.15s ease;
+}
+button:active { transform: scale(0.97); }
+input:focus, select:focus, button:focus-visible {
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 2px rgba(225, 6, 0, 0.55);
+  transition: box-shadow 0.25s ease;
+}
+
+main > * { animation: fade-up 0.45s ease both; }
+.grid .card { animation: fade-up 0.5s ease both; }
+.grid .card:nth-child(2) { animation-delay: 0.04s; }
+.grid .card:nth-child(3) { animation-delay: 0.08s; }
+.grid .card:nth-child(4) { animation-delay: 0.12s; }
+.grid .card:nth-child(5) { animation-delay: 0.16s; }
+.grid .card:nth-child(6) { animation-delay: 0.2s; }
+.grid .card:nth-child(n+7) { animation-delay: 0.24s; }
+
+.card .thumb {
+  transition: transform 0.3s ease, box-shadow 0.3s ease;
+}
+.card .thumb img { transition: transform 0.45s ease, opacity 0.3s ease; }
+.card:hover .thumb {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.card:hover .thumb img { transform: scale(1.045); }
+.side .card:hover .thumb { transform: none; }
+
+.player-wrap {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.desc, #status {
+  background: rgba(20, 20, 20, 0.55);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+}
+#status { transition: opacity 0.3s ease; }
+
+dialog {
+  background: rgba(22, 22, 22, 0.62);
+  backdrop-filter: blur(22px) saturate(1.7);
+  -webkit-backdrop-filter: blur(22px) saturate(1.7);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+dialog[open] { animation: dialog-in 0.28s ease both; }
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+#toast {
+  background: rgba(28, 28, 28, 0.66);
+  backdrop-filter: blur(16px) saturate(1.6);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  animation: toast-in 0.3s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
