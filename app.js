@@ -295,6 +295,11 @@ function parseInvidiousVideo(data, base, id) {
       ? `${base}/api/manifest/dash/id/${id}?local=true`
       : "",
     streams: progressive,
+    captions: (data.captions || []).map((c) => ({
+      label: c.label || c.languageCode || "captions",
+      lang: c.languageCode || "en",
+      url: c.url ? (c.url.startsWith("/") ? base + c.url : c.url) : ""
+    })).filter((c) => c.url),
     related: normItems(data.recommendedVideos, base, "invidious")
   };
 }
@@ -320,6 +325,11 @@ function parsePipedVideo(data, base, id) {
     hls: data.hls || "",
     dash: "",
     streams: progressive,
+    captions: (data.subtitles || []).map((c) => ({
+      label: c.name || c.code || "captions",
+      lang: c.code || "en",
+      url: c.url || ""
+    })).filter((c) => c.url),
     related: normItems(data.relatedStreams, base, "piped")
   };
 }
@@ -475,7 +485,7 @@ async function renderWatch(id) {
   } catch (err) {
     if (settings.mode === "stream") {
       setStatus(`stream mode failed: ${err.message}. showing the nocookie embed instead`, true);
-      video = { id, title: id, author: "", authorId: "", description: "", views: null, uploaded: null, thumbnail: "", hls: "", dash: "", streams: [], related: [], embedOnly: true };
+      video = { id, title: id, author: "", authorId: "", description: "", views: null, uploaded: null, thumbnail: "", hls: "", dash: "", streams: [], captions: [], related: [], embedOnly: true };
     } else {
       setStatus("");
       renderError(err, location.hash);
@@ -497,8 +507,9 @@ async function renderWatch(id) {
       <div class="player-wrap" id="player-wrap">
         ${useEmbed
           ? embedHTML(id)
-          : `<video id="player" controls autoplay playsinline preload="metadata"
-               ${video.thumbnail ? `poster="${esc(video.thumbnail)}"` : ""}></video>`}
+          : `<video id="player" controls autoplay playsinline preload="metadata" crossorigin="anonymous"
+               ${video.thumbnail ? `poster="${esc(video.thumbnail)}"` : ""}>${(video.captions || []).map((c) =>
+                 `<track kind="subtitles" label="${esc(c.label)}" srclang="${esc(c.lang)}" src="${esc(c.url)}">`).join("")}</video>`}
       </div>
       <h1>${esc(video.title)}</h1>
       <div class="meta">
@@ -506,7 +517,7 @@ async function renderWatch(id) {
         ${[fmtViews(video.views), fmtAgo(video.uploaded)].filter(Boolean).length ? " · " + esc([fmtViews(video.views), fmtAgo(video.uploaded)].filter(Boolean).join(" · ")) : ""}
       </div>
       <div class="actions">
-        ${!useEmbed && !video.dash && video.streams.length > 1 ? `<select id="quality" aria-label="quality">${qualityOptions}</select>` : ""}
+        ${!useEmbed && (video.dash || video.streams.length > 1) ? `<select id="quality" aria-label="quality">${video.dash ? `<option value="auto">auto quality</option>` : qualityOptions}</select>` : ""}
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
         <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
         <span class="spacer"></span>
@@ -604,6 +615,18 @@ async function renderWatch(id) {
           tryProgressive();
         };
         dashPlayer.on(dashjs.MediaPlayer.events.ERROR, fail);
+        dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+          const quality = document.getElementById("quality");
+          if (!quality || !dashPlayer) return;
+          const list = dashPlayer.getBitrateInfoListFor("video") || [];
+          const sorted = [...list].sort((a, b) => (b.height || 0) - (a.height || 0));
+          for (const info of sorted) {
+            const opt = document.createElement("option");
+            opt.value = String(info.qualityIndex);
+            opt.textContent = info.height ? `${info.height}p` : `${Math.round(info.bitrate / 1000)} kbps`;
+            quality.appendChild(opt);
+          }
+        });
         setTimeout(() => {
           if (!settled && player.readyState < 2) fail();
           settled = true;
@@ -627,9 +650,19 @@ async function renderWatch(id) {
   const quality = document.getElementById("quality");
   if (quality) {
     quality.addEventListener("change", () => {
+      if (dashPlayer && dashActive) {
+        if (quality.value === "auto") {
+          dashPlayer.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+        } else {
+          dashPlayer.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+          dashPlayer.setQualityFor("video", Number(quality.value), true);
+        }
+        return;
+      }
       const t = player.currentTime;
       const wasPlaying = !player.paused;
       streamIndex = Number(quality.value);
+      if (!video.streams[streamIndex]) return;
       player.src = video.streams[streamIndex].url;
       player.addEventListener("loadedmetadata", () => {
         player.currentTime = t;
