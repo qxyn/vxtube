@@ -267,9 +267,11 @@ async function fetchChannel(id) {
     ? `/api/v1/channels/${encodeURIComponent(id)}`
     : `/channel/${encodeURIComponent(id)}`);
   if (backend === "invidious") {
-    return { name: data.author || "channel", items: normItems(data.latestVideos, base, backend) };
+    const thumbs = data.authorThumbnails || [];
+    const avatar = thumbs.length ? (thumbs[thumbs.length - 1].url || "") : "";
+    return { name: data.author || "channel", avatar, items: normItems(data.latestVideos, base, backend) };
   }
-  return { name: data.name || "channel", items: normItems(data.relatedStreams, base, backend) };
+  return { name: data.name || "channel", avatar: data.avatarUrl || "", items: normItems(data.relatedStreams, base, backend) };
 }
 
 function parseInvidiousVideo(data, base, id) {
@@ -358,7 +360,7 @@ async function fetchVideo(id) {
   throw err;
 }
 
-function cardHTML(v) {
+function cardHTML(v, opts = {}) {
   const meta = [fmtViews(v.views), fmtAgo(v.uploaded)].filter(Boolean).join(" · ");
   const author = v.author
     ? (v.authorId
@@ -366,10 +368,11 @@ function cardHTML(v) {
       : esc(v.author))
     : "";
   return `
-  <a class="card" href="#/watch/${v.id}">
+  <a class="card${opts.watched && opts.watched.has(v.id) ? " watched" : ""}" href="#/watch/${v.id}">
     <div class="thumb">
       ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
       ${v.duration ? `<span class="dur">${fmtDuration(v.duration)}</span>` : ""}
+      ${opts.isNew && opts.isNew(v) ? `<span class="new-badge">new</span>` : ""}
     </div>
     <div>
       <h3>${esc(v.title)}</h3>
@@ -378,13 +381,13 @@ function cardHTML(v) {
   </a>`;
 }
 
-function renderGrid(title, items) {
+function renderGrid(title, items, opts = {}) {
   document.title = title ? `${title} · vxtube` : "vxtube";
   if (!items.length) {
     app.innerHTML = `<h1 class="page">${esc(title)}</h1><div class="empty">nothing here</div>`;
     return;
   }
-  app.innerHTML = `${title ? `<h1 class="page">${esc(title)}</h1>` : ""}<div class="grid">${items.map(cardHTML).join("")}</div>`;
+  app.innerHTML = `${title ? `<h1 class="page">${esc(title)}</h1>` : ""}<div class="grid">${items.map((v) => cardHTML(v, opts)).join("")}</div>`;
 }
 
 function renderError(err, retryHash) {
@@ -522,6 +525,7 @@ async function renderWatch(id) {
           `<option value="${r}"${r === loadJSON("vxt:speed", 1) ? " selected" : ""}>${r}x</option>`).join("")}</select>` : ""}
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
         <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
+        ${subButtonHTML({ id: video.authorId, name: video.author, avatar: "" })}
         <span class="spacer"></span>
         <button id="copy-btn" type="button">copy clean link</button>
         <a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer"><button type="button">open on youtube</button></a>
@@ -534,6 +538,7 @@ async function renderWatch(id) {
     </aside>
   </div>`;
 
+  wireSubButton({ id: video.authorId, name: video.author, avatar: "" });
   document.getElementById("save-btn").addEventListener("click", (e) => {
     e.target.textContent = toggleSaved(video) ? "saved ✓" : "save";
   });
@@ -696,6 +701,247 @@ async function renderWatch(id) {
   });
 }
 
+function getSubs() {
+  const list = loadJSON("vxt:subs", []);
+  return Array.isArray(list) ? list : [];
+}
+
+function isSubscribed(id) {
+  return getSubs().some((c) => c.id === id);
+}
+
+function toggleSub(channel) {
+  let list = getSubs();
+  if (list.some((c) => c.id === channel.id)) {
+    list = list.filter((c) => c.id !== channel.id);
+    saveJSON("vxt:subs", list);
+    toast(`unsubscribed from ${channel.name || "channel"}`);
+    return false;
+  }
+  list.push({
+    id: channel.id,
+    name: channel.name || channel.id,
+    avatar: channel.avatar || "",
+    addedAt: Date.now()
+  });
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  saveJSON("vxt:subs", list);
+  toast(`subscribed to ${channel.name || "channel"}`);
+  return true;
+}
+
+function subButtonHTML(channel) {
+  if (!channel.id) return "";
+  const on = isSubscribed(channel.id);
+  return `<button id="sub-btn" type="button" class="${on ? "subbed" : ""}">${on ? "subscribed ✓" : "subscribe"}</button>`;
+}
+
+function wireSubButton(channel) {
+  const btn = document.getElementById("sub-btn");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const on = toggleSub(channel);
+    btn.textContent = on ? "subscribed ✓" : "subscribe";
+    btn.classList.toggle("subbed", on);
+  });
+}
+
+async function fetchFeed(force = false) {
+  const subs = getSubs();
+  const cache = loadJSON("vxt:feedcache", null);
+  if (!force && cache && cache.subCount === subs.length && Date.now() - cache.ts < 3 * 3600e3) {
+    return { items: cache.items, cachedAt: cache.ts, failures: cache.failures || 0 };
+  }
+  const items = [];
+  let failures = 0;
+  let index = 0;
+  async function worker() {
+    while (index < subs.length) {
+      const channel = subs[index];
+      index += 1;
+      try {
+        const { items: videos } = await fetchChannel(channel.id);
+        for (const v of videos.slice(0, 15)) items.push(v);
+      } catch {
+        failures += 1;
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, subs.length) }, worker));
+  const seen = new Set();
+  const deduped = items.filter((v) => {
+    if (seen.has(v.id)) return false;
+    seen.add(v.id);
+    return true;
+  });
+  deduped.sort((a, b) => (Number(b.uploaded) || 0) - (Number(a.uploaded) || 0));
+  const trimmed = deduped.slice(0, 200);
+  saveJSON("vxt:feedcache", { ts: Date.now(), subCount: subs.length, items: trimmed, failures });
+  return { items: trimmed, cachedAt: Date.now(), failures };
+}
+
+function parseSubsImport(text) {
+  const found = new Map();
+  const add = (id, name) => {
+    if (id && /^UC[A-Za-z0-9_-]{22}$/.test(id) && !found.has(id)) {
+      found.set(id, { id, name: name || id, avatar: "", addedAt: Date.now() });
+    }
+  };
+  try {
+    const data = JSON.parse(text);
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach(walk);
+        return;
+      }
+      const id = node.id || node.channelId || node._id || "";
+      const url = node.url || node.channelUrl || "";
+      const name = node.name || node.title || node.channelTitle || "";
+      if (typeof id === "string") add(id, name);
+      if (typeof url === "string") {
+        const m = url.match(/UC[A-Za-z0-9_-]{22}/);
+        if (m) add(m[0], name);
+      }
+      Object.values(node).forEach(walk);
+    };
+    walk(data);
+  } catch {}
+  if (!found.size) {
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/UC[A-Za-z0-9_-]{22}/);
+      if (!m) continue;
+      const titleMatch = line.match(/title="([^"]+)"/) || line.match(/text="([^"]+)"/);
+      let name = titleMatch ? titleMatch[1] : "";
+      if (!name && line.includes(",")) {
+        const parts = line.split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
+        name = parts.find((x) => x && !x.includes("UC") && !x.startsWith("http")) || "";
+      }
+      add(m[0], name);
+    }
+  }
+  return [...found.values()];
+}
+
+function downloadFile(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function exportSubs(format) {
+  const subs = getSubs();
+  if (format === "opml") {
+    const outlines = subs.map((c) =>
+      `    <outline text="${esc(c.name)}" title="${esc(c.name)}" type="rss" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=${c.id}" htmlUrl="https://www.youtube.com/channel/${c.id}"/>`
+    ).join("\n");
+    downloadFile("vxtube-subscriptions.opml",
+      `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="1.1">\n  <head><title>vxtube subscriptions</title></head>\n  <body>\n${outlines}\n  </body>\n</opml>\n`,
+      "text/x-opml");
+  } else {
+    downloadFile("vxtube-subscriptions.json", JSON.stringify(subs, null, 2), "application/json");
+  }
+  toast(`exported ${subs.length} subscriptions`);
+}
+
+async function renderSubs() {
+  const subs = getSubs();
+  document.title = "feed · vxtube";
+  if (!subs.length) {
+    app.innerHTML = `
+      <h1 class="page">subscription feed</h1>
+      <div class="empty">
+        <p>no subscriptions yet. hit subscribe on any channel or video, or import a list.</p>
+        <p><label class="import-label">import subscriptions<input id="import-file" type="file" accept=".json,.opml,.xml,.csv,.txt" hidden></label></p>
+      </div>`;
+    wireImport();
+    return;
+  }
+  setStatus(`loading feed from ${subs.length} channels…`);
+  const { items, cachedAt, failures } = await fetchFeed();
+  const lastVisit = loadJSON("vxt:feedseen", 0);
+  const watched = new Set(getList("vxt:history").map((v) => v.id));
+  const ageMin = Math.round((Date.now() - cachedAt) / 60000);
+  setStatus(`feed updated ${ageMin < 1 ? "just now" : ageMin + "m ago"}${failures ? `, ${failures} channels failed` : ""}`);
+  app.innerHTML = `
+    <div class="page-head">
+      <h1 class="page">subscription feed</h1>
+      <span class="spacer"></span>
+      <button id="feed-refresh" type="button">refresh</button>
+      <a href="#/channels"><button type="button">channels (${subs.length})</button></a>
+    </div>
+    ${items.length
+      ? `<div class="grid">${items.map((v) => cardHTML(v, {
+          watched,
+          isNew: (x) => lastVisit && Number(x.uploaded) * (Number(x.uploaded) > 1e12 ? 1 : 1000) > lastVisit
+        })).join("")}</div>`
+      : `<div class="empty">no videos came back. instances may be struggling, try refresh.</div>`}`;
+  saveJSON("vxt:feedseen", Date.now());
+  document.getElementById("feed-refresh").addEventListener("click", async () => {
+    localStorage.removeItem("vxt:feedcache");
+    await renderSubs();
+  });
+}
+
+function wireImport() {
+  const input = document.getElementById("import-file");
+  if (!input) return;
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const text = await file.text();
+    const imported = parseSubsImport(text);
+    if (!imported.length) {
+      toast("no channel ids found in that file");
+      return;
+    }
+    const existing = getSubs();
+    const known = new Set(existing.map((c) => c.id));
+    const fresh = imported.filter((c) => !known.has(c.id));
+    const merged = [...existing, ...fresh].sort((a, b) => a.name.localeCompare(b.name));
+    saveJSON("vxt:subs", merged);
+    localStorage.removeItem("vxt:feedcache");
+    toast(`imported ${fresh.length} new subscriptions`);
+    route(true);
+  });
+}
+
+function renderChannels() {
+  const subs = getSubs();
+  document.title = "channels · vxtube";
+  app.innerHTML = `
+    <div class="page-head">
+      <h1 class="page">channels (${subs.length})</h1>
+      <span class="spacer"></span>
+      <label class="import-label">import<input id="import-file" type="file" accept=".json,.opml,.xml,.csv,.txt" hidden></label>
+      <button id="export-json" type="button">export json</button>
+      <button id="export-opml" type="button">export opml</button>
+    </div>
+    ${subs.length ? `<div class="channel-list">${subs.map((c) => `
+      <div class="channel-row">
+        ${c.avatar ? `<img src="${esc(c.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="avatar-fallback">${esc((c.name || "?").slice(0, 1).toUpperCase())}</span>`}
+        <a href="#/channel/${encodeURIComponent(c.id)}">${esc(c.name)}</a>
+        <span class="spacer"></span>
+        <button type="button" class="unsub-btn" data-id="${esc(c.id)}">unsubscribe</button>
+      </div>`).join("")}</div>`
+      : `<div class="empty">no subscriptions yet</div>`}`;
+  wireImport();
+  document.getElementById("export-json").addEventListener("click", () => exportSubs("json"));
+  document.getElementById("export-opml").addEventListener("click", () => exportSubs("opml"));
+  app.querySelectorAll(".unsub-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const channel = getSubs().find((c) => c.id === btn.dataset.id);
+      if (channel) toggleSub(channel);
+      localStorage.removeItem("vxt:feedcache");
+      renderChannels();
+    });
+  });
+}
+
 async function route(force = false) {
   const hash = location.hash || "#/";
   const parts = hash.replace(/^#\//, "").split("/").filter(Boolean);
@@ -724,11 +970,25 @@ async function route(force = false) {
         return;
       }
       await renderWatch(id);
+    } else if (page === "subs") {
+      await renderSubs();
+    } else if (page === "channels") {
+      setStatus("");
+      renderChannels();
     } else if (page === "channel") {
       setStatus("loading channel…");
-      const { name, items } = await fetchChannel(decodeURIComponent(arg));
+      const channelId = decodeURIComponent(arg);
+      const { name, avatar, items } = await fetchChannel(channelId);
       setStatus(viaStatus());
-      renderGrid(name, items);
+      document.title = `${name} · vxtube`;
+      app.innerHTML = `
+        <div class="page-head">
+          ${avatar ? `<img class="channel-avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer">` : ""}
+          <h1 class="page">${esc(name)}</h1>
+          ${subButtonHTML({ id: channelId, name, avatar })}
+        </div>
+        ${items.length ? `<div class="grid">${items.map((v) => cardHTML(v)).join("")}</div>` : `<div class="empty">no videos loaded</div>`}`;
+      wireSubButton({ id: channelId, name, avatar });
     } else if (page === "saved") {
       renderGrid("saved (local only)", getList("vxt:saved"));
     } else if (page === "history") {
@@ -807,9 +1067,9 @@ document.getElementById("settings-form").addEventListener("submit", () => {
 });
 
 document.getElementById("wipe-btn").addEventListener("click", () => {
-  localStorage.removeItem("vxt:history");
-  localStorage.removeItem("vxt:saved");
-  localStorage.removeItem("vxt:settings");
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("vxt:")) localStorage.removeItem(key);
+  }
   settings = { ...DEFAULTS };
   fillSettings();
   toast("local data wiped");
