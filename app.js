@@ -27,6 +27,7 @@ const app = document.getElementById("app");
 const statusEl = document.getElementById("status");
 const toastEl = document.getElementById("toast");
 let currentInstance = "";
+let currentBackend = "";
 let sponsorSegments = [];
 let toastTimer = null;
 
@@ -139,6 +140,15 @@ function backendsOrder() {
   return settings.backend === "invidious" ? ["invidious", "piped"] : ["piped", "invidious"];
 }
 
+function viaStatus() {
+  if (!currentInstance) return "";
+  const host = currentInstance.replace("https://", "");
+  if (currentBackend && currentBackend !== settings.backend && !settings.instance) {
+    return `via ${host} (${settings.backend} failed, fell back to ${currentBackend})`;
+  }
+  return `via ${host}`;
+}
+
 function humanizeError(err) {
   const msgs = (err && err.errors ? err.errors : [err && err.message]).filter(Boolean).join(" | ");
   if (/SignInConfirmNotBot|not a bot|too short|ParsingException/i.test(msgs)) {
@@ -172,6 +182,7 @@ async function apiFor(backend, pathFn, errors) {
       const data = await fetchJSON(base + pathFn(base));
       if (data && data.error) throw new Error(String(data.error));
       currentInstance = base;
+      currentBackend = backend;
       return { data, base, backend };
     } catch (err) {
       errors.push(`${base.replace("https://", "")}: ${err.message || err}`);
@@ -261,33 +272,31 @@ async function fetchChannel(id) {
   return { name: data.name || "channel", items: normItems(data.relatedStreams, base, backend) };
 }
 
-async function fetchVideo(id) {
-  const { data, base, backend } = await apiAny((b) => b === "invidious"
-    ? `/api/v1/videos/${encodeURIComponent(id)}?local=true`
-    : `/streams/${encodeURIComponent(id)}`);
-  if (backend === "invidious") {
-    const progressive = (data.formatStreams || [])
-      .filter((s) => s.url)
-      .map((s) => ({
-        url: s.url.startsWith("/") ? base + s.url : s.url,
-        quality: s.qualityLabel || s.resolution || "auto",
-        height: parseInt(s.resolution, 10) || 0
-      }))
-      .sort((a, b) => b.height - a.height);
-    return {
-      id,
-      title: data.title || "untitled",
-      author: data.author || "",
-      authorId: data.authorId || "",
-      description: data.description || "",
-      views: data.viewCount,
-      uploaded: data.published,
-      thumbnail: (data.videoThumbnails && data.videoThumbnails[0] && data.videoThumbnails[0].url) || "",
-      hls: data.hlsUrl ? (data.hlsUrl.startsWith("/") ? base + data.hlsUrl : data.hlsUrl) : "",
-      streams: progressive,
-      related: normItems(data.recommendedVideos, base, backend)
-    };
-  }
+function parseInvidiousVideo(data, base, id) {
+  const progressive = (data.formatStreams || [])
+    .filter((s) => s.url)
+    .map((s) => ({
+      url: s.url.startsWith("/") ? base + s.url : s.url,
+      quality: s.qualityLabel || s.resolution || "auto",
+      height: parseInt(s.resolution, 10) || 0
+    }))
+    .sort((a, b) => b.height - a.height);
+  return {
+    id,
+    title: data.title || "untitled",
+    author: data.author || "",
+    authorId: data.authorId || "",
+    description: data.description || "",
+    views: data.viewCount,
+    uploaded: data.published,
+    thumbnail: (data.videoThumbnails && data.videoThumbnails[0] && data.videoThumbnails[0].url) || "",
+    hls: data.hlsUrl ? (data.hlsUrl.startsWith("/") ? base + data.hlsUrl : data.hlsUrl) : "",
+    streams: progressive,
+    related: normItems(data.recommendedVideos, base, "invidious")
+  };
+}
+
+function parsePipedVideo(data, base, id) {
   const progressive = (data.videoStreams || [])
     .filter((s) => s.url && !s.videoOnly)
     .map((s) => ({
@@ -307,8 +316,32 @@ async function fetchVideo(id) {
     thumbnail: data.thumbnailUrl || "",
     hls: data.hls || "",
     streams: progressive,
-    related: normItems(data.relatedStreams, base, backend)
+    related: normItems(data.relatedStreams, base, "piped")
   };
+}
+
+async function fetchVideo(id) {
+  const errors = [];
+  let metadataOnly = null;
+  for (const backend of backendsOrder()) {
+    const result = await apiFor(backend, () => backend === "invidious"
+      ? `/api/v1/videos/${encodeURIComponent(id)}?local=true`
+      : `/streams/${encodeURIComponent(id)}`, errors);
+    if (!result) continue;
+    const video = backend === "invidious"
+      ? parseInvidiousVideo(result.data, result.base, id)
+      : parsePipedVideo(result.data, result.base, id);
+    if (video.streams.length || video.hls) {
+      if (metadataOnly && !video.related.length) video.related = metadataOnly.related;
+      return video;
+    }
+    if (!metadataOnly) metadataOnly = video;
+    errors.push(`${result.base.replace("https://", "")}: no playable streams in response`);
+  }
+  if (metadataOnly) return metadataOnly;
+  const err = new Error(humanizeError({ errors }));
+  err.errors = errors;
+  throw err;
 }
 
 function cardHTML(v) {
@@ -445,7 +478,7 @@ async function renderWatch(id) {
       return;
     }
   }
-  if (!video.embedOnly) setStatus(currentInstance ? `via ${currentInstance.replace("https://", "")}` : "");
+  if (!video.embedOnly) setStatus(viaStatus());
   document.title = `${video.title} · vxtube`;
   pushHistory(video);
 
@@ -495,8 +528,8 @@ async function renderWatch(id) {
       toast("clipboard blocked");
     }
   });
-  document.getElementById("mode-btn").addEventListener("click", () => {
-    settings.mode = useEmbed ? "stream" : "embed";
+  document.getElementById("mode-btn").addEventListener("click", (e) => {
+    settings.mode = e.target.textContent.includes("stream") ? "stream" : "embed";
     saveJSON("vxt:settings", settings);
     route(true);
   });
@@ -512,12 +545,24 @@ async function renderWatch(id) {
   } else if (video.hls) {
     player.src = video.hls;
   }
+  let streamIndex = 0;
   player.addEventListener("error", () => {
-    if (!player.dataset.fellBack) {
-      player.dataset.fellBack = "1";
-      toast("stream failed, switching to embed");
-      document.getElementById("player-wrap").innerHTML = embedHTML(id);
+    streamIndex += 1;
+    if (streamIndex < video.streams.length) {
+      player.src = video.streams[streamIndex].url;
+      const quality = document.getElementById("quality");
+      if (quality) quality.value = String(streamIndex);
+      return;
     }
+    if (video.hls && !player.dataset.triedHls) {
+      player.dataset.triedHls = "1";
+      player.src = video.hls;
+      return;
+    }
+    setStatus("the instance gave metadata but its stream urls would not load, so this is the nocookie embed", true);
+    document.getElementById("player-wrap").innerHTML = embedHTML(id);
+    const modeBtn = document.getElementById("mode-btn");
+    if (modeBtn) modeBtn.textContent = "try stream player";
   }, true);
 
   const quality = document.getElementById("quality");
@@ -559,14 +604,14 @@ async function route(force = false) {
     if (page === "home") {
       setStatus("loading trending…");
       const items = await fetchTrending();
-      setStatus(currentInstance ? `via ${currentInstance.replace("https://", "")}` : "");
+      setStatus(viaStatus());
       renderGrid(`trending · ${settings.region}`, items);
     } else if (page === "search") {
       const q = decodeURIComponent(arg);
       document.getElementById("search-input").value = q;
       setStatus("searching…");
       const items = await fetchSearch(q);
-      setStatus(currentInstance ? `via ${currentInstance.replace("https://", "")}` : "");
+      setStatus(viaStatus());
       renderGrid(`results for “${q}”`, items);
     } else if (page === "watch") {
       const id = extractVideoId(decodeURIComponent(arg));
@@ -578,7 +623,7 @@ async function route(force = false) {
     } else if (page === "channel") {
       setStatus("loading channel…");
       const { name, items } = await fetchChannel(decodeURIComponent(arg));
-      setStatus(currentInstance ? `via ${currentInstance.replace("https://", "")}` : "");
+      setStatus(viaStatus());
       renderGrid(name, items);
     } else if (page === "saved") {
       renderGrid("saved (local only)", getList("vxt:saved"));
@@ -630,8 +675,14 @@ document.getElementById("settings-btn").addEventListener("click", () => {
   dialog.showModal();
 });
 
+document.getElementById("settings-cancel").addEventListener("click", () => dialog.close());
+
+dialog.addEventListener("click", (e) => {
+  if (e.target === dialog) dialog.close();
+});
+
 document.getElementById("settings-form").addEventListener("submit", () => {
-  settings = {
+  const next = {
     mode: document.getElementById("set-mode").value,
     backend: document.getElementById("set-backend").value,
     instance: document.getElementById("set-instance").value.trim(),
@@ -639,10 +690,16 @@ document.getElementById("settings-form").addEventListener("submit", () => {
     history: document.getElementById("set-history").checked,
     sponsor: document.getElementById("set-sponsor").checked
   };
+  if (JSON.stringify(next) === JSON.stringify(settings)) return;
+  const needsReload = next.mode !== settings.mode
+    || next.backend !== settings.backend
+    || next.instance !== settings.instance
+    || next.region !== settings.region;
+  settings = next;
   currentInstance = "";
   saveJSON("vxt:settings", settings);
   toast("settings saved");
-  route(true);
+  if (needsReload) route(true);
 });
 
 document.getElementById("wipe-btn").addEventListener("click", () => {

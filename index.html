@@ -35,7 +35,7 @@
         <option value="embed">embed (youtube-nocookie, ads possible)</option>
       </select>
     </label>
-    <label>backend
+    <label>preferred backend (falls back to the other if it fails)
       <select id="set-backend">
         <option value="piped">piped</option>
         <option value="invidious">invidious</option>
@@ -51,7 +51,10 @@
     <label class="check"><input id="set-sponsor" type="checkbox"> sponsorblock skipping (sends video id to sponsor.ajay.app)</label>
     <div class="row">
       <button type="button" id="wipe-btn">wipe all local data</button>
-      <button type="submit" id="settings-save">save</button>
+      <span>
+        <button type="button" id="settings-cancel">cancel</button>
+        <button type="submit" id="settings-save">save</button>
+      </span>
     </div>
     <p class="hint" id="instance-status"></p>
   </form>
