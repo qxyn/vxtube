@@ -518,6 +518,8 @@ async function renderWatch(id) {
       </div>
       <div class="actions">
         ${!useEmbed && (video.dash || video.streams.length > 1) ? `<select id="quality" aria-label="quality">${video.dash ? `<option value="auto">auto quality</option>` : qualityOptions}</select>` : ""}
+        ${!useEmbed ? `<select id="speed" aria-label="playback speed">${[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) =>
+          `<option value="${r}"${r === loadJSON("vxt:speed", 1) ? " selected" : ""}>${r}x</option>`).join("")}</select>` : ""}
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
         <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
         <span class="spacer"></span>
@@ -616,7 +618,16 @@ async function renderWatch(id) {
         };
         dashPlayer.on(dashjs.MediaPlayer.events.ERROR, fail);
         dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-          const quality = document.getElementById("quality");
+          const speed = document.getElementById("speed");
+  if (speed) {
+    player.playbackRate = Number(speed.value) || 1;
+    speed.addEventListener("change", () => {
+      player.playbackRate = Number(speed.value) || 1;
+      saveJSON("vxt:speed", player.playbackRate);
+    });
+  }
+
+  const quality = document.getElementById("quality");
           if (!quality || !dashPlayer) return;
           const list = dashPlayer.getBitrateInfoListFor("video") || [];
           const sorted = [...list].sort((a, b) => (b.height || 0) - (a.height || 0));
