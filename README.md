@@ -2,6 +2,12 @@
 
 a static youtube browser/player for cloudflare pages. no build step, no backend, no accounts, no analytics, no cookies set by the app itself.
 
+## why?
+
+i was watching youtube on my xbox and thought "god, this is genuinely horrible. so many ads."
+
+that's it. literally.
+
 ## deploy on your own
 
 option a, dashboard: cloudflare => workers & pages => create => pages => upload assets => drop this folder (or the zip contents) in.
