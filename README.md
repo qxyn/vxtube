@@ -2,14 +2,14 @@
 
 a static youtube browser/player for cloudflare pages. no build step, no backend, no accounts, no analytics, no cookies set by the app itself.
 
-## deploy
+## deploy on your own
 
-option a, dashboard: cloudflare → workers & pages → create → pages → upload assets → drop this folder (or the zip contents) in.
+option a, dashboard: cloudflare => workers & pages => create => pages => upload assets => drop this folder (or the zip contents) in.
 
 option b, wrangler:
 
 ```sh
-npx wrangler pages deploy . --project-name vxtube
+npx wrangler pages deploy . --project-name vxtube-remixed
 ```
 
 turn **off** web analytics for the project in the cloudflare dashboard if it asks. that's the only telemetry switch that matters here.
@@ -30,7 +30,7 @@ what this removes:
 - sponsorblock is opt-in and off by default, because it sends the video id to sponsor.ajay.app
 
 what it can't remove:
-- cloudflare still sees requests for the static files (that's true of any host). static-only means there's no worker code and nothing per-video hits cloudflare at all. your searches and watch requests go browser → instance directly, never through your pages deployment
+- cloudflare still sees requests for the static files (that's true of any host). static-only means there's no worker code and nothing per-video hits cloudflare at all. your searches and watch requests go browser => instance directly, never through your pages deployment
 - the piped/invidious instance sees your ip and what you search/watch, same as any website. public instances rotate automatically on failure, and you can point settings at a self-hosted instance if you don't trust public ones. a vpn or tor in front of this covers the ip part
 - in embed fallback mode, youtube-nocookie sees your ip and the video id (origin-only referrer, no cookies until playback). that's the tradeoff for reliability
 
@@ -49,4 +49,4 @@ what it can't remove:
 
 ## keyboard
 
-`/` focus search · `space` play/pause · `←`/`→` seek 10s · `f` fullscreen (stream mode)
+`/` focus search · `space` play/pause · `←`/`=>` seek 10s · `f` fullscreen (stream mode)
