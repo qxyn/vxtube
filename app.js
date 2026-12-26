@@ -291,6 +291,9 @@ function parseInvidiousVideo(data, base, id) {
     uploaded: data.published,
     thumbnail: (data.videoThumbnails && data.videoThumbnails[0] && data.videoThumbnails[0].url) || "",
     hls: data.hlsUrl ? (data.hlsUrl.startsWith("/") ? base + data.hlsUrl : data.hlsUrl) : "",
+    dash: (data.adaptiveFormats || []).length || progressive.length
+      ? `${base}/api/manifest/dash/id/${id}?local=true`
+      : "",
     streams: progressive,
     related: normItems(data.recommendedVideos, base, "invidious")
   };
@@ -315,6 +318,7 @@ function parsePipedVideo(data, base, id) {
     uploaded: data.uploadDate ? Date.parse(data.uploadDate) : data.uploaded,
     thumbnail: data.thumbnailUrl || "",
     hls: data.hls || "",
+    dash: "",
     streams: progressive,
     related: normItems(data.relatedStreams, base, "piped")
   };
@@ -331,7 +335,7 @@ async function fetchVideo(id) {
     const video = backend === "invidious"
       ? parseInvidiousVideo(result.data, result.base, id)
       : parsePipedVideo(result.data, result.base, id);
-    if (video.streams.length || video.hls) {
+    if (video.streams.length || video.hls || video.dash) {
       if (metadataOnly && !video.related.length) video.related = metadataOnly.related;
       return video;
     }
@@ -471,7 +475,7 @@ async function renderWatch(id) {
   } catch (err) {
     if (settings.mode === "stream") {
       setStatus(`stream mode failed: ${err.message}. showing the nocookie embed instead`, true);
-      video = { id, title: id, author: "", authorId: "", description: "", views: null, uploaded: null, thumbnail: "", hls: "", streams: [], related: [], embedOnly: true };
+      video = { id, title: id, author: "", authorId: "", description: "", views: null, uploaded: null, thumbnail: "", hls: "", dash: "", streams: [], related: [], embedOnly: true };
     } else {
       setStatus("");
       renderError(err, location.hash);
@@ -482,7 +486,7 @@ async function renderWatch(id) {
   document.title = `${video.title} · vxtube`;
   pushHistory(video);
 
-  const useEmbed = settings.mode === "embed" || video.embedOnly || (!video.streams.length && !video.hls);
+  const useEmbed = settings.mode === "embed" || video.embedOnly || (!video.streams.length && !video.hls && !video.dash);
   const qualityOptions = video.streams
     .map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`)
     .join("");
@@ -502,7 +506,7 @@ async function renderWatch(id) {
         ${[fmtViews(video.views), fmtAgo(video.uploaded)].filter(Boolean).length ? " · " + esc([fmtViews(video.views), fmtAgo(video.uploaded)].filter(Boolean).join(" · ")) : ""}
       </div>
       <div class="actions">
-        ${!useEmbed && video.streams.length > 1 ? `<select id="quality" aria-label="quality">${qualityOptions}</select>` : ""}
+        ${!useEmbed && !video.dash && video.streams.length > 1 ? `<select id="quality" aria-label="quality">${qualityOptions}</select>` : ""}
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
         <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
         <span class="spacer"></span>
@@ -537,40 +541,96 @@ async function renderWatch(id) {
   if (useEmbed) return;
 
   const player = document.getElementById("player");
-  const canHls = player.canPlayType("application/vnd.apple.mpegurl");
-  if (video.hls && canHls && !video.streams.length) {
-    player.src = video.hls;
-  } else if (video.streams.length) {
-    player.src = video.streams[0].url;
-  } else if (video.hls) {
-    player.src = video.hls;
+  let dashPlayer = null;
+  let dashActive = false;
+  let streamIndex = -1;
+
+  function giveUp() {
+    if (dashPlayer) {
+      try { dashPlayer.destroy(); } catch {}
+      dashPlayer = null;
+    }
+    dashActive = false;
+    setStatus("the instance gave metadata but none of its streams would load, so this is the nocookie embed", true);
+    document.getElementById("player-wrap").innerHTML = embedHTML(id);
+    const modeBtn = document.getElementById("mode-btn");
+    if (modeBtn) modeBtn.textContent = "try stream player";
   }
-  let streamIndex = 0;
-  player.addEventListener("error", () => {
+
+  function tryProgressive() {
     streamIndex += 1;
     if (streamIndex < video.streams.length) {
       player.src = video.streams[streamIndex].url;
-      const quality = document.getElementById("quality");
-      if (quality) quality.value = String(streamIndex);
+      player.play().catch(() => {});
       return;
     }
     if (video.hls && !player.dataset.triedHls) {
       player.dataset.triedHls = "1";
       player.src = video.hls;
+      player.play().catch(() => {});
       return;
     }
-    setStatus("the instance gave metadata but its stream urls would not load, so this is the nocookie embed", true);
-    document.getElementById("player-wrap").innerHTML = embedHTML(id);
-    const modeBtn = document.getElementById("mode-btn");
-    if (modeBtn) modeBtn.textContent = "try stream player";
+    giveUp();
+  }
+
+  player.addEventListener("error", () => {
+    if (dashActive) return;
+    tryProgressive();
   }, true);
+
+  function startDash() {
+    const script = document.createElement("script");
+    script.src = "dash.all.min.js";
+    script.onload = () => {
+      try {
+        dashPlayer = dashjs.MediaPlayer().create();
+        dashPlayer.updateSettings({
+          streaming: {
+            abr: { autoSwitchBitrate: { video: true, audio: true } },
+            buffer: { fastSwitchEnabled: true }
+          }
+        });
+        dashActive = true;
+        let settled = false;
+        const fail = () => {
+          if (settled) return;
+          settled = true;
+          dashActive = false;
+          if (dashPlayer) {
+            try { dashPlayer.destroy(); } catch {}
+            dashPlayer = null;
+          }
+          player.removeAttribute("src");
+          tryProgressive();
+        };
+        dashPlayer.on(dashjs.MediaPlayer.events.ERROR, fail);
+        setTimeout(() => {
+          if (!settled && player.readyState < 2) fail();
+          settled = true;
+        }, 15000);
+        dashPlayer.initialize(player, video.dash, true);
+      } catch {
+        dashActive = false;
+        tryProgressive();
+      }
+    };
+    script.onerror = () => tryProgressive();
+    document.head.appendChild(script);
+  }
+
+  if (video.dash && window.MediaSource) {
+    startDash();
+  } else {
+    tryProgressive();
+  }
 
   const quality = document.getElementById("quality");
   if (quality) {
     quality.addEventListener("change", () => {
       const t = player.currentTime;
       const wasPlaying = !player.paused;
-      player.src = video.streams[Number(quality.value)].url;
+      streamIndex = Number(quality.value);
+      player.src = video.streams[streamIndex].url;
       player.addEventListener("loadedmetadata", () => {
         player.currentTime = t;
         if (wasPlaying) player.play().catch(() => {});
