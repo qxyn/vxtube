@@ -292,3 +292,31 @@ dialog::backdrop {
     transition-duration: 0.01ms !important;
   }
 }
+
+a:focus-visible, .card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4.5px var(--accent);
+  border-radius: 12px;
+  transition: box-shadow 0.2s ease;
+}
+.card:focus-visible .thumb {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+}
+.card:focus-visible .thumb img { transform: scale(1.045); }
+nav a:focus-visible, .logo:focus-visible, .meta a:focus-visible {
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+}
+
+@media (hover: none) {
+  .card:hover .thumb { transform: none; box-shadow: none; }
+  .card:hover .thumb img { transform: none; }
+}
+
+@media (min-width: 1600px) {
+  body { font-size: 17px; }
+  main { max-width: 1600px; padding: 28px 40px; }
+  header { padding: 16px 40px; }
+}
