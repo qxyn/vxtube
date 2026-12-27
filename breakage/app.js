@@ -136,7 +136,8 @@ function instancesFor(backend) {
   return list;
 }
 
-function backendsOrder() {
+function backendsOrder(preferred) {
+  if (preferred) return [preferred, preferred === "invidious" ? "piped" : "invidious"];
   if (settings.instance) return [settings.backend];
   return settings.backend === "invidious" ? ["invidious", "piped"] : ["piped", "invidious"];
 }
@@ -192,9 +193,9 @@ async function apiFor(backend, pathFn, errors) {
   return null;
 }
 
-async function apiAny(pathFnFor) {
+async function apiAny(pathFnFor, preferred) {
   const errors = [];
-  for (const backend of backendsOrder()) {
+  for (const backend of backendsOrder(preferred)) {
     const result = await apiFor(backend, (base) => pathFnFor(backend, base), errors);
     if (result) return result;
   }
@@ -259,6 +260,7 @@ async function fetchTrending() {
 async function fetchSearch(q, filters = {}) {
   const sort = filters.sort || "relevance";
   const type = filters.type || "video";
+  const filtered = sort !== "relevance" || Boolean(filters.duration) || Boolean(filters.date);
   const { data, base, backend } = await apiAny((b) => {
     if (b === "invidious") {
       const params = new URLSearchParams({ q, type, sort_by: sort });
@@ -268,8 +270,8 @@ async function fetchSearch(q, filters = {}) {
     }
     const pipedFilter = type === "channel" ? "channels" : type === "playlist" ? "playlists" : "videos";
     return `/search?q=${encodeURIComponent(q)}&filter=${pipedFilter}`;
-  });
-  return normItems(backend === "invidious" ? data : (data.items || data), base, backend);
+  }, filtered ? "invidious" : undefined);
+  return { items: normItems(backend === "invidious" ? data : (data.items || data), base, backend), backend, filtered };
 }
 
 function localSearch(q) {
@@ -283,7 +285,7 @@ function localSearch(q) {
       results.push({ ...v, localSource: source });
     }
   };
-  getPlaylists().forEach((pl) => pl.videos.forEach((v) => add(v, pl.name)));
+  getPlaylists().forEach((pl) => (pl && Array.isArray(pl.videos) ? pl.videos : []).forEach((v) => add(v, pl.name)));
   getList("vxt:history").forEach((v) => add(v, "history"));
   const cache = loadJSON("vxt:feedcache", null);
   if (cache && Array.isArray(cache.items)) cache.items.forEach((v) => add(v, "feed"));
@@ -291,8 +293,12 @@ function localSearch(q) {
   return { videos: results.slice(0, 24), channels };
 }
 
+let searchSeq = 0;
+
 async function renderSearch(q) {
-  const filters = loadJSON("vxt:search-filters", {});
+  const seq = ++searchSeq;
+  const stored = loadJSON("vxt:search-filters", {});
+  const filters = stored && typeof stored === "object" ? stored : {};
   document.title = `${q} · vxtube`;
   const local = localSearch(q);
   app.innerHTML = `
@@ -341,12 +347,29 @@ async function renderSearch(q) {
   ["filter-sort", "filter-duration", "filter-date"].forEach((id) =>
     document.getElementById(id).addEventListener("change", applyFilters));
   setStatus("searching…");
-  const items = await fetchSearch(q, filters);
-  setStatus(viaStatus());
+  let result;
+  try {
+    result = await fetchSearch(q, filters);
+  } catch (err) {
+    if (seq !== searchSeq) return;
+    setStatus("");
+    const box = document.getElementById("search-results");
+    if (box) {
+      box.innerHTML = `<div class="empty"><p>youtube search failed: ${esc(err.message)}.</p><button id="search-retry" type="button">retry</button></div>`;
+      document.getElementById("search-retry").addEventListener("click", () => renderSearch(q));
+    }
+    return;
+  }
+  if (seq !== searchSeq) return;
+  setStatus(result.filtered
+    ? (result.backend === "invidious"
+      ? `filters applied via invidious · via ${currentInstance.replace("https://", "")}`
+      : `invidious failed, piped results ignore the filters · ${viaStatus()}`)
+    : viaStatus());
   const box = document.getElementById("search-results");
   if (box) {
-    box.innerHTML = items.length
-      ? `<div class="grid">${items.map((v) => cardHTML(v)).join("")}</div>`
+    box.innerHTML = result.items.length
+      ? `<div class="grid">${result.items.map((v) => cardHTML(v)).join("")}</div>`
       : `<div class="empty">nothing came back</div>`;
   }
 }
@@ -1139,33 +1162,97 @@ async function renderWatch(id) {
   });
 }
 
+function validSubs(list) {
+  return Array.isArray(list)
+    ? list.filter((c) => c && typeof c === "object" && typeof c.id === "string" && c.id)
+    : [];
+}
+
+function mergeSubs(primary, extra) {
+  const seen = new Set();
+  return [...primary, ...extra].filter((c) => {
+    if (seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+}
+
+function sortSubs(list) {
+  return list.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+}
+
 function getProfiles() {
   let profiles = loadJSON("vxt:profiles", null);
+  if (Array.isArray(profiles)) {
+    profiles = profiles.filter((pr) => pr && typeof pr === "object" && typeof pr.id === "string" && pr.id);
+  }
   if (!Array.isArray(profiles) || !profiles.length) {
-    const existing = loadJSON("vxt:subs", []);
-    profiles = [{ id: "default", name: "default", subs: Array.isArray(existing) ? existing : [] }];
+    profiles = [{ id: "default", name: "default", subs: validSubs(loadJSON("vxt:subs", [])) }];
     saveJSON("vxt:profiles", profiles);
   }
   return profiles;
 }
 
-function activeProfileId() {
-  const profiles = getProfiles();
+function defaultProfile(profiles) {
+  return profiles.find((pr) => pr.id === "default") || profiles[0];
+}
+
+function activeProfile(profiles) {
   const id = localStorage.getItem("vxt:active-profile");
-  return profiles.some((pr) => pr.id === id) ? id : profiles[0].id;
+  return profiles.find((pr) => pr.id === id) || profiles[0];
+}
+
+function activeProfileId() {
+  return activeProfile(getProfiles()).id;
 }
 
 function getSubs() {
-  const profile = getProfiles().find((pr) => pr.id === activeProfileId());
-  return profile ? profile.subs : [];
+  const profiles = getProfiles();
+  const profile = activeProfile(profiles);
+  const own = mergeSubs(validSubs(profile.subs), []);
+  if (profile !== defaultProfile(profiles)) return own;
+  const main = validSubs(loadJSON("vxt:subs", []));
+  const merged = mergeSubs(own, main);
+  const ownIds = new Set(own.map((c) => c.id));
+  const mainIds = new Set(main.map((c) => c.id));
+  if (merged.some((c) => !ownIds.has(c.id)) || merged.some((c) => !mainIds.has(c.id))) {
+    sortSubs(merged);
+    profile.subs = merged;
+    saveJSON("vxt:profiles", profiles);
+    saveJSON("vxt:subs", merged);
+  }
+  return merged;
 }
 
 function saveSubs(list) {
   const profiles = getProfiles();
-  const profile = profiles.find((pr) => pr.id === activeProfileId());
-  if (profile) profile.subs = list;
+  const profile = activeProfile(profiles);
+  let next = mergeSubs(validSubs(list), []);
+  if (profile === defaultProfile(profiles)) {
+    const before = new Set(validSubs(profile.subs).map((c) => c.id));
+    const mainOnly = validSubs(loadJSON("vxt:subs", [])).filter((c) => !before.has(c.id));
+    if (mainOnly.length) next = sortSubs(mergeSubs(next, mainOnly));
+    profile.subs = next;
+    saveJSON("vxt:profiles", profiles);
+    saveJSON("vxt:subs", next);
+  } else {
+    profile.subs = next;
+    saveJSON("vxt:profiles", profiles);
+  }
+  localStorage.removeItem("vxt:feedcache");
+}
+
+function createProfile(name) {
+  const profiles = getProfiles();
+  const profile = {
+    id: "profile-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    name: name.trim() || "untitled profile",
+    subs: []
+  };
+  profiles.push(profile);
   saveJSON("vxt:profiles", profiles);
-  saveJSON("vxt:subs", list);
+  localStorage.setItem("vxt:active-profile", profile.id);
+  return profile;
 }
 
 function isSubscribed(id) {
@@ -1211,7 +1298,9 @@ function wireSubButton(channel) {
 async function fetchFeed(force = false) {
   const subs = getSubs();
   const cache = loadJSON("vxt:feedcache", null);
-  if (!force && cache && cache.subCount === subs.length && Date.now() - cache.ts < 3 * 3600e3) {
+  const subIds = subs.map((c) => c.id).sort();
+  if (!force && cache && Array.isArray(cache.items) && Array.isArray(cache.subIds)
+      && cache.subIds.join("\n") === subIds.join("\n") && Date.now() - cache.ts < 3 * 3600e3) {
     return { items: cache.items, cachedAt: cache.ts, failures: cache.failures || 0 };
   }
   const items = [];
@@ -1238,7 +1327,7 @@ async function fetchFeed(force = false) {
   });
   deduped.sort((a, b) => (Number(b.uploaded) || 0) - (Number(a.uploaded) || 0));
   const trimmed = deduped.slice(0, 200);
-  saveJSON("vxt:feedcache", { ts: Date.now(), subCount: subs.length, items: trimmed, failures });
+  saveJSON("vxt:feedcache", { ts: Date.now(), subIds, items: trimmed, failures });
   return { items: trimmed, cachedAt: Date.now(), failures };
 }
 
@@ -1319,6 +1408,7 @@ async function renderSubs() {
       <div class="empty">
         <p>no subscriptions yet. hit subscribe on any channel or video, or import a list.</p>
         <p><label class="import-label">import subscriptions<input id="import-file" type="file" accept=".json,.opml,.xml,.csv,.txt" hidden></label></p>
+        <p><a href="#/channels"><button type="button">channels and profiles</button></a></p>
       </div>`;
     wireImport();
     return;
@@ -1365,8 +1455,7 @@ function wireImport() {
     const known = new Set(existing.map((c) => c.id));
     const fresh = imported.filter((c) => !known.has(c.id));
     const merged = [...existing, ...fresh].sort((a, b) => a.name.localeCompare(b.name));
-    saveJSON("vxt:subs", merged);
-    localStorage.removeItem("vxt:feedcache");
+    saveSubs(merged);
     toast(`imported ${fresh.length} new subscriptions`);
     route(true);
   });
@@ -1385,6 +1474,16 @@ function renderChannels() {
       <button id="export-json" type="button">export json</button>
       <button id="export-opml" type="button">export opml</button>
     </div>
+    <div class="filter-bar">
+      <label class="profile-picker">profile
+        <select id="profile-select">${profiles.map((pr) =>
+          `<option value="${esc(pr.id)}"${pr.id === activeId ? " selected" : ""}>${esc(pr.name || pr.id)}</option>`).join("")}</select>
+      </label>
+      <label class="profile-picker">new profile
+        <input id="profile-name" type="text" placeholder="name" autocomplete="off">
+      </label>
+      <button id="profile-create" type="button">create profile</button>
+    </div>
     ${subs.length ? `<div class="channel-list">${subs.map((c) => `
       <div class="channel-row">
         ${c.avatar ? `<img src="${esc(c.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="avatar-fallback">${esc((c.name || "?").slice(0, 1).toUpperCase())}</span>`}
@@ -1394,13 +1493,26 @@ function renderChannels() {
       </div>`).join("")}</div>`
       : `<div class="empty">no subscriptions yet</div>`}`;
   wireImport();
+  document.getElementById("profile-select").addEventListener("change", (e) => {
+    localStorage.setItem("vxt:active-profile", e.target.value);
+    renderChannels();
+  });
+  document.getElementById("profile-create").addEventListener("click", () => {
+    const name = document.getElementById("profile-name").value.trim();
+    if (!name) {
+      toast("name the profile first");
+      return;
+    }
+    createProfile(name);
+    toast(`profile ${name} created`);
+    renderChannels();
+  });
   document.getElementById("export-json").addEventListener("click", () => exportSubs("json"));
   document.getElementById("export-opml").addEventListener("click", () => exportSubs("opml"));
   app.querySelectorAll(".unsub-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const channel = getSubs().find((c) => c.id === btn.dataset.id);
       if (channel) toggleSub(channel);
-      localStorage.removeItem("vxt:feedcache");
       renderChannels();
     });
   });
@@ -1553,9 +1665,9 @@ async function renderRemotePlaylist(id) {
 async function fetchChannelTab(id, tab) {
   if (tab === "videos") return fetchChannel(id);
   const paths = {
-    shorts: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/shorts` : `/channels/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "shorts" }))}`,
-    live: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/streams` : `/channels/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "livestreams" }))}`,
-    playlists: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/playlists` : `/channels/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "playlists" }))}`
+    shorts: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/shorts` : `/channel/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "shorts" }))}`,
+    live: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/streams` : `/channel/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "livestreams" }))}`,
+    playlists: (b) => b === "invidious" ? `/api/v1/channels/${encodeURIComponent(id)}/playlists` : `/channel/tabs?data=${encodeURIComponent(JSON.stringify({ id, tab: "playlists" }))}`
   };
   const { data, base, backend } = await apiAny(paths[tab]);
   const raw = backend === "invidious" ? (data.videos || data.playlists || []) : (data.content || []);
@@ -1735,10 +1847,32 @@ function exportAllData() {
 function importAllData(file) {
   file.text().then((text) => {
     const data = JSON.parse(text);
-    if (!data || data.app !== "vxtube" || !data.keys) throw new Error("not a vxtube backup");
-    Object.entries(data.keys).forEach(([key, value]) => {
-      if (key.startsWith("vxt:") && typeof value === "string") localStorage.setItem(key, value);
-    });
+    if (!data || data.app !== "vxtube" || !data.keys || typeof data.keys !== "object" || Array.isArray(data.keys)) {
+      throw new Error("not a vxtube backup");
+    }
+    const entries = Object.entries(data.keys)
+      .filter(([key, value]) => key.startsWith("vxt:") && typeof value === "string")
+      .map(([key, value]) => {
+        if (key !== "vxt:profiles" && key !== "vxt:subs" && key !== "vxt:playlists") return [key, value];
+        let parsed = null;
+        try { parsed = JSON.parse(value); } catch {}
+        if (!Array.isArray(parsed)) return [key, "[]"];
+        if (key === "vxt:profiles") {
+          parsed = parsed
+            .filter((pr) => pr && typeof pr === "object")
+            .map((pr) => ({ ...pr, subs: Array.isArray(pr.subs) ? pr.subs : [] }));
+        }
+        if (key === "vxt:playlists") {
+          parsed = parsed
+            .filter((pl) => pl && typeof pl === "object")
+            .map((pl) => ({ ...pl, videos: Array.isArray(pl.videos) ? pl.videos : [] }));
+        }
+        return [key, JSON.stringify(parsed)];
+      });
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("vxt:")) localStorage.removeItem(key);
+    }
+    entries.forEach(([key, value]) => localStorage.setItem(key, value));
     toast("backup restored");
     location.reload();
   }).catch((err) => toast(`import failed: ${err.message}`));
@@ -1769,6 +1903,13 @@ document.getElementById("settings-btn").addEventListener("click", () => {
 });
 
 document.getElementById("settings-cancel").addEventListener("click", () => dialog.close());
+
+document.getElementById("backup-export").addEventListener("click", exportAllData);
+
+document.getElementById("backup-file").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) importAllData(file);
+});
 
 dialog.addEventListener("click", (e) => {
   if (e.target === dialog) dialog.close();
