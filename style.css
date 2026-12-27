@@ -511,3 +511,49 @@ button.subbed {
   padding: 11px 14px;
 }
 
+
+.progress-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.18);
+}
+.progress-bar span { display: block; height: 100%; background: var(--accent); }
+
+.chapters {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 12px;
+  scrollbar-width: thin;
+}
+.chapter {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 13.5px;
+  background: rgba(28, 28, 28, 0.62);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+}
+.chapter.current {
+  background: rgba(225, 6, 0, 0.2);
+  border-color: rgba(225, 6, 0, 0.6);
+  color: #ffb3ae;
+}
+.chapter .meta { color: inherit; opacity: 0.75; }
+
+#comments { margin-top: 20px; display: flex; flex-direction: column; gap: 18px; }
+.comment-text { white-space: pre-wrap; word-break: break-word; margin-top: 3px; font-size: 14.5px; }
+.comment-text a { color: #7ab8ff; }
+
+.watch.theatre { grid-template-columns: minmax(0, 1fr); }
+.watch.theatre .side .card-main { grid-template-columns: 220px minmax(0, 1fr); }
+.watch.theatre .side {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 6px 22px;
+}
+.watch.theatre .side h2, .watch.theatre .queue-panel { grid-column: 1 / -1; }

@@ -20,7 +20,8 @@ const DEFAULTS = {
   instance: "",
   region: "US",
   history: true,
-  sponsor: false
+  sponsor: false,
+  dearrow: false
 };
 
 const app = document.getElementById("app");
@@ -362,6 +363,63 @@ async function fetchVideo(id) {
 
 const cardRegistry = new Map();
 
+function getProgress() {
+  const progress = loadJSON("vxt:progress", {});
+  return progress && typeof progress === "object" ? progress : {};
+}
+
+function progressBarHTML(id) {
+  const entry = getProgress()[id];
+  if (!entry || !entry.d) return "";
+  const pct = Math.min(100, Math.max(0, (entry.t / entry.d) * 100));
+  if (pct < 1 || pct > 97) return "";
+  return `<span class="progress-bar"><span style="width:${pct.toFixed(1)}%"></span></span>`;
+}
+
+function parseChapters(description) {
+  const chapters = [];
+  for (const line of String(description || "").split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:\d+\.\s*)?\[?((?:\d{1,2}:)?\d{1,2}:\d{2})\]?\s*[-–—:]?\s+(.+)$/);
+    if (!m) continue;
+    const parts = m[1].split(":").map(Number);
+    const seconds = parts.reduce((acc, n) => acc * 60 + n, 0);
+    const title = m[2].trim();
+    if (title && (!chapters.length || seconds > chapters[chapters.length - 1].seconds)) {
+      chapters.push({ seconds, title });
+    }
+  }
+  return chapters.length >= 3 && chapters[0].seconds === 0 ? chapters : [];
+}
+
+async function fetchComments(id) {
+  const { data, backend } = await apiAny((b) => b === "invidious"
+    ? `/api/v1/comments/${encodeURIComponent(id)}`
+    : `/comments/${encodeURIComponent(id)}`);
+  const raw = data.comments || [];
+  return raw.map((c) => ({
+    author: c.author || "",
+    authorId: c.authorId || String(c.commentorUrl || "").replace(/^\/channel\//, ""),
+    text: c.content || c.commentText || "",
+    likes: c.likeCount ?? c.likes ?? null,
+    published: c.publishedText || (c.commentedTime ? fmtAgo(c.commentedTime) : ""),
+    pinned: Boolean(c.isPinned || c.pinned),
+    hearted: Boolean(c.creatorHeart || c.hearted)
+  })).filter((c) => c.text);
+}
+
+async function applyDeArrow(video) {
+  if (!settings.dearrow) return;
+  try {
+    const data = await fetchJSON(`https://sponsor.ajay.app/api/branding?videoID=${video.id}`, 6000);
+    const title = data.titles && data.titles.find((t) => !t.locked) || (data.titles || [])[0];
+    if (title && title.title) {
+      const heading = document.querySelector(".watch h1");
+      if (heading) heading.textContent = title.title.replace(/\s+/g, " ").trim();
+      document.title = `${title.title} · vxtube`;
+    }
+  } catch {}
+}
+
 function cardHTML(v, opts = {}) {
   cardRegistry.set(v.id, v);
   const meta = [fmtViews(v.views), fmtAgo(v.uploaded)].filter(Boolean).join(" · ");
@@ -377,6 +435,7 @@ function cardHTML(v, opts = {}) {
         ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
         ${v.duration ? `<span class="dur">${fmtDuration(v.duration)}</span>` : ""}
         ${opts.isNew && opts.isNew(v) ? `<span class="new-badge">new</span>` : ""}
+      ${progressBarHTML(v.id)}
       </div>
       <div>
         <h3>${esc(v.title)}</h3>
@@ -695,6 +754,7 @@ async function renderWatch(id) {
   pushHistory(video);
 
   const useEmbed = settings.mode === "embed" || video.embedOnly || (!video.streams.length && !video.hls && !video.dash);
+  const chapters = parseChapters(video.description);
   const qualityOptions = video.streams
     .map((s, i) => `<option value="${i}">${esc(s.quality)}</option>`)
     .join("");
@@ -722,11 +782,17 @@ async function renderWatch(id) {
         <button id="save-btn" type="button">${isSaved(id) ? "saved" : "save"}</button>
         ${subButtonHTML({ id: video.authorId, name: video.author, avatar: "" })}
         <button id="add-playlist-btn" type="button">add to playlist</button>
+        ${!useEmbed ? `<button id="theatre-btn" type="button">theatre</button>
+        <button id="pip-btn" type="button">pip</button>` : ""}
+        <button id="comments-btn" type="button">comments</button>
         <span class="spacer"></span>
         <button id="copy-btn" type="button">copy clean link</button>
         <a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer"><button type="button">open on youtube</button></a>
       </div>
+      ${chapters.length ? `<div class="chapters">${chapters.map((c, i) =>
+        `<button type="button" class="chapter" data-seconds="${c.seconds}" data-index="${i}"><span class="meta">${fmtDuration(c.seconds)}</span> ${esc(c.title)}</button>`).join("")}</div>` : ""}
       ${video.description ? `<div class="desc">${linkify(video.description)}</div>` : ""}
+      <div id="comments" hidden></div>
     </div>
     <aside class="side">
       ${queuePanelHTML(id)}
@@ -738,6 +804,43 @@ async function renderWatch(id) {
   wireSubButton({ id: video.authorId, name: video.author, avatar: "" });
   document.getElementById("add-playlist-btn").addEventListener("click", () => openPlaylistDialog(video));
   wireQueuePanel();
+  applyDeArrow(video);
+
+  const theatreBtn = document.getElementById("theatre-btn");
+  if (theatreBtn) theatreBtn.addEventListener("click", () => {
+    document.querySelector(".watch").classList.toggle("theatre");
+  });
+  const pipBtn = document.getElementById("pip-btn");
+  if (pipBtn) pipBtn.addEventListener("click", async () => {
+    const player = document.getElementById("player");
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else if (player) await player.requestPictureInPicture();
+    } catch {
+      toast("pip not available here");
+    }
+  });
+  const commentsBtn = document.getElementById("comments-btn");
+  if (commentsBtn) commentsBtn.addEventListener("click", async () => {
+    const box = document.getElementById("comments");
+    if (!box.hidden) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `<div class="meta">loading comments…</div>`;
+    try {
+      const comments = await fetchComments(id);
+      box.innerHTML = comments.length ? comments.map((c) => `
+        <div class="comment">
+          <div class="meta">${c.authorId ? `<a href="#/channel/${encodeURIComponent(c.authorId)}">${esc(c.author)}</a>` : esc(c.author)}${c.published ? " · " + esc(c.published) : ""}${c.likes !== null ? " · " + Number(c.likes).toLocaleString() + " likes" : ""}${c.pinned ? " · pinned" : ""}${c.hearted ? " · hearted" : ""}</div>
+          <div class="comment-text">${linkify(c.text)}</div>
+        </div>`).join("")
+        : `<div class="meta">no comments came back</div>`;
+    } catch (err) {
+      box.innerHTML = `<div class="meta">comments failed: ${esc(err.message)}</div>`;
+    }
+  });
   document.getElementById("save-btn").addEventListener("click", (e) => {
     e.target.textContent = toggleSaved(video) ? "saved" : "save";
   });
@@ -822,7 +925,48 @@ async function renderWatch(id) {
         };
         dashPlayer.on(dashjs.MediaPlayer.events.ERROR, fail);
         dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-          player.addEventListener("ended", () => {
+          const savedProgress = getProgress()[id];
+  let resumed = false;
+  player.addEventListener("loadedmetadata", () => {
+    if (resumed || !savedProgress) return;
+    resumed = true;
+    if (savedProgress.t > 10 && player.duration && savedProgress.t < player.duration - 30) {
+      player.currentTime = savedProgress.t;
+      toast(`resumed at ${fmtDuration(savedProgress.t)}`);
+    }
+  });
+  let lastProgressSave = 0;
+  player.addEventListener("timeupdate", () => {
+    const now = Date.now();
+    if (now - lastProgressSave > 5000 && player.duration) {
+      lastProgressSave = now;
+      const progress = getProgress();
+      if (player.currentTime > 5 && player.currentTime < player.duration - 15) {
+        progress[id] = { t: Math.floor(player.currentTime), d: Math.floor(player.duration), ts: now };
+      } else {
+        delete progress[id];
+      }
+      const entries = Object.entries(progress).sort((a, b) => b[1].ts - a[1].ts).slice(0, 300);
+      saveJSON("vxt:progress", Object.fromEntries(entries));
+    }
+    if (chapters.length) {
+      let current = 0;
+      chapters.forEach((c, i) => {
+        if (player.currentTime >= c.seconds) current = i;
+      });
+      document.querySelectorAll(".chapter").forEach((el, i) => {
+        el.classList.toggle("current", i === current);
+      });
+    }
+  });
+  document.querySelectorAll(".chapter").forEach((el) => {
+    el.addEventListener("click", () => {
+      player.currentTime = Number(el.dataset.seconds);
+      player.play().catch(() => {});
+    });
+  });
+
+  player.addEventListener("ended", () => {
     const queue = getQueue();
     if (queue && queue.items[queue.index] && queue.items[queue.index].id === id) {
       if (!queueAdvance(1)) toast("queue finished");
@@ -1414,6 +1558,7 @@ function fillSettings() {
   document.getElementById("set-region").value = settings.region;
   document.getElementById("set-history").checked = settings.history;
   document.getElementById("set-sponsor").checked = settings.sponsor;
+  document.getElementById("set-dearrow").checked = settings.dearrow;
   document.getElementById("instance-status").textContent = currentInstance
     ? `last working instance: ${currentInstance}`
     : "no instance contacted yet this session";
@@ -1437,7 +1582,8 @@ document.getElementById("settings-form").addEventListener("submit", () => {
     instance: document.getElementById("set-instance").value.trim(),
     region: (document.getElementById("set-region").value.trim().toUpperCase() || "US").slice(0, 2),
     history: document.getElementById("set-history").checked,
-    sponsor: document.getElementById("set-sponsor").checked
+    sponsor: document.getElementById("set-sponsor").checked,
+    dearrow: document.getElementById("set-dearrow").checked
   };
   if (JSON.stringify(next) === JSON.stringify(settings)) return;
   const needsReload = next.mode !== settings.mode
