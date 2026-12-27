@@ -13,3 +13,14 @@
   Cache-Control: no-cache
 /dash.all.min.js
   Cache-Control: public, max-age=31536000, immutable
+
+/breakage/index.html
+  Cache-Control: no-cache
+/breakage/app.js
+  Cache-Control: no-cache
+/breakage/style.css
+  Cache-Control: no-cache
+/breakage/sw.js
+  Cache-Control: no-cache
+/breakage/dash.all.min.js
+  Cache-Control: public, max-age=31536000, immutable
