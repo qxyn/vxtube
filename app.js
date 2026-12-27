@@ -380,10 +380,10 @@ function cardHTML(v, opts = {}) {
       </div>
       <div>
         <h3>${esc(v.title)}</h3>
-        <div class="meta">${author}${author && meta ? "<br>" : ""}${esc(meta)}</div>
+        <div class="meta">${author}${author && meta ? " · " : ""}${esc(meta)}</div>
       </div>
     </a>
-    <button type="button" class="card-add" data-add="${v.id}" title="add to playlist" aria-label="add to playlist">+</button>
+    <button type="button" class="card-add" data-add="${v.id}" title="add to playlist" aria-label="add to playlist"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
   </div>`;
 }
 
@@ -512,7 +512,7 @@ function openPlaylistDialog(video) {
   choices.innerHTML = getPlaylists().map((pl) => {
     const has = pl.videos.some((v) => v.id === video.id);
     return `<button type="button" class="playlist-choice${has ? " subbed" : ""}" data-playlist="${esc(pl.id)}">
-      <span>${esc(pl.name)}</span><span class="meta">${pl.videos.length} videos${has ? " · added ✓" : ""}</span>
+      <span>${esc(pl.name)}</span><span class="meta">${pl.videos.length} videos${has ? " · added" : ""}</span>
     </button>`;
   }).join("");
   choices.querySelectorAll(".playlist-choice").forEach((btn) => {
@@ -719,7 +719,7 @@ async function renderWatch(id) {
         ${!useEmbed ? `<select id="speed" aria-label="playback speed">${[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) =>
           `<option value="${r}"${r === loadJSON("vxt:speed", 1) ? " selected" : ""}>${r}x</option>`).join("")}</select>` : ""}
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
-        <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
+        <button id="save-btn" type="button">${isSaved(id) ? "saved" : "save"}</button>
         ${subButtonHTML({ id: video.authorId, name: video.author, avatar: "" })}
         <button id="add-playlist-btn" type="button">add to playlist</button>
         <span class="spacer"></span>
@@ -739,7 +739,7 @@ async function renderWatch(id) {
   document.getElementById("add-playlist-btn").addEventListener("click", () => openPlaylistDialog(video));
   wireQueuePanel();
   document.getElementById("save-btn").addEventListener("click", (e) => {
-    e.target.textContent = toggleSaved(video) ? "saved ✓" : "save";
+    e.target.textContent = toggleSaved(video) ? "saved" : "save";
   });
   document.getElementById("copy-btn").addEventListener("click", async () => {
     try {
@@ -939,7 +939,7 @@ function toggleSub(channel) {
 function subButtonHTML(channel) {
   if (!channel.id) return "";
   const on = isSubscribed(channel.id);
-  return `<button id="sub-btn" type="button" class="${on ? "subbed" : ""}">${on ? "subscribed ✓" : "subscribe"}</button>`;
+  return `<button id="sub-btn" type="button" class="${on ? "subbed" : ""}">${on ? "subscribed" : "subscribe"}</button>`;
 }
 
 function wireSubButton(channel) {
@@ -947,7 +947,7 @@ function wireSubButton(channel) {
   if (!btn) return;
   btn.addEventListener("click", () => {
     const on = toggleSub(channel);
-    btn.textContent = on ? "subscribed ✓" : "subscribe";
+    btn.textContent = on ? "subscribed" : "subscribe";
     btn.classList.toggle("subbed", on);
   });
 }
