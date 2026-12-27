@@ -18,7 +18,7 @@
   </form>
   <nav>
     <a href="#/subs">feed</a>
-    <a href="#/saved">saved</a>
+    <a href="#/playlists">playlists</a>
     <a href="#/history">history</a>
     <button id="settings-btn" type="button">settings</button>
   </nav>
@@ -58,6 +58,21 @@
       </span>
     </div>
     <p class="hint" id="instance-status"></p>
+  </form>
+</dialog>
+
+
+<dialog id="playlist-dialog">
+  <form method="dialog" id="playlist-form">
+    <h2>add to playlist</h2>
+    <div id="playlist-choices"></div>
+    <label>new playlist
+      <input id="playlist-new-name" type="text" placeholder="name" autocomplete="off">
+    </label>
+    <div class="row">
+      <button type="button" id="playlist-cancel">cancel</button>
+      <button type="submit" id="playlist-create">create and add</button>
+    </div>
   </form>
 </dialog>
 

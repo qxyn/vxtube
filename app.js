@@ -360,7 +360,10 @@ async function fetchVideo(id) {
   throw err;
 }
 
+const cardRegistry = new Map();
+
 function cardHTML(v, opts = {}) {
+  cardRegistry.set(v.id, v);
   const meta = [fmtViews(v.views), fmtAgo(v.uploaded)].filter(Boolean).join(" · ");
   const author = v.author
     ? (v.authorId
@@ -368,17 +371,20 @@ function cardHTML(v, opts = {}) {
       : esc(v.author))
     : "";
   return `
-  <a class="card${opts.watched && opts.watched.has(v.id) ? " watched" : ""}" href="#/watch/${v.id}">
-    <div class="thumb">
-      ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
-      ${v.duration ? `<span class="dur">${fmtDuration(v.duration)}</span>` : ""}
-      ${opts.isNew && opts.isNew(v) ? `<span class="new-badge">new</span>` : ""}
-    </div>
-    <div>
-      <h3>${esc(v.title)}</h3>
-      <div class="meta">${author}${author && meta ? "<br>" : ""}${esc(meta)}</div>
-    </div>
-  </a>`;
+  <div class="card${opts.watched && opts.watched.has(v.id) ? " watched" : ""}">
+    <a class="card-main" href="#/watch/${v.id}">
+      <div class="thumb">
+        ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+        ${v.duration ? `<span class="dur">${fmtDuration(v.duration)}</span>` : ""}
+        ${opts.isNew && opts.isNew(v) ? `<span class="new-badge">new</span>` : ""}
+      </div>
+      <div>
+        <h3>${esc(v.title)}</h3>
+        <div class="meta">${author}${author && meta ? "<br>" : ""}${esc(meta)}</div>
+      </div>
+    </a>
+    <button type="button" class="card-add" data-add="${v.id}" title="add to playlist" aria-label="add to playlist">+</button>
+  </div>`;
 }
 
 function renderGrid(title, items, opts = {}) {
@@ -424,31 +430,168 @@ function pushHistory(video) {
   saveJSON("vxt:history", list.slice(0, 200));
 }
 
+function videoEntry(video) {
+  return {
+    id: video.id,
+    title: video.title,
+    author: video.author || "",
+    authorId: video.authorId || "",
+    thumbnail: video.thumbnail || "",
+    views: video.views ?? null,
+    uploaded: video.uploaded ?? null,
+    duration: video.duration || 0
+  };
+}
+
+function getPlaylists() {
+  let list = loadJSON("vxt:playlists", null);
+  if (!Array.isArray(list)) {
+    list = [
+      { id: "favorites", name: "favorites", builtin: true, videos: getList("vxt:saved"), createdAt: Date.now() },
+      { id: "watchlater", name: "watch later", builtin: true, videos: [], createdAt: Date.now() }
+    ];
+    saveJSON("vxt:playlists", list);
+  }
+  return list;
+}
+
+function savePlaylists(list) {
+  saveJSON("vxt:playlists", list);
+}
+
+function getPlaylist(id) {
+  return getPlaylists().find((pl) => pl.id === id) || null;
+}
+
+function createPlaylist(name) {
+  const list = getPlaylists();
+  const playlist = {
+    id: "pl-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    name: name.trim() || "untitled playlist",
+    builtin: false,
+    videos: [],
+    createdAt: Date.now()
+  };
+  list.push(playlist);
+  savePlaylists(list);
+  return playlist;
+}
+
+function toggleInPlaylist(playlistId, video) {
+  const list = getPlaylists();
+  const playlist = list.find((pl) => pl.id === playlistId);
+  if (!playlist) return false;
+  const existing = playlist.videos.findIndex((v) => v.id === video.id);
+  if (existing >= 0) {
+    playlist.videos.splice(existing, 1);
+    savePlaylists(list);
+    toast(`removed from ${playlist.name}`);
+    return false;
+  }
+  playlist.videos.unshift(videoEntry(video));
+  savePlaylists(list);
+  toast(`added to ${playlist.name}`);
+  return true;
+}
+
 function isSaved(id) {
-  return getList("vxt:saved").some((v) => v.id === id);
+  const favorites = getPlaylist("favorites");
+  return Boolean(favorites && favorites.videos.some((v) => v.id === id));
 }
 
 function toggleSaved(video) {
-  let list = getList("vxt:saved");
-  if (list.some((v) => v.id === video.id)) {
-    list = list.filter((v) => v.id !== video.id);
-    saveJSON("vxt:saved", list);
-    toast("removed from saved");
-    return false;
-  }
-  list.unshift({
-    id: video.id,
-    title: video.title,
-    author: video.author,
-    authorId: video.authorId,
-    thumbnail: video.thumbnail,
-    views: video.views,
-    uploaded: video.uploaded,
-    duration: video.duration || 0
+  return toggleInPlaylist("favorites", video);
+}
+
+let playlistDialogVideo = null;
+
+function openPlaylistDialog(video) {
+  playlistDialogVideo = video;
+  const dialog = document.getElementById("playlist-dialog");
+  const choices = document.getElementById("playlist-choices");
+  choices.innerHTML = getPlaylists().map((pl) => {
+    const has = pl.videos.some((v) => v.id === video.id);
+    return `<button type="button" class="playlist-choice${has ? " subbed" : ""}" data-playlist="${esc(pl.id)}">
+      <span>${esc(pl.name)}</span><span class="meta">${pl.videos.length} videos${has ? " · added ✓" : ""}</span>
+    </button>`;
+  }).join("");
+  choices.querySelectorAll(".playlist-choice").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      toggleInPlaylist(btn.dataset.playlist, playlistDialogVideo);
+      openPlaylistDialog(playlistDialogVideo);
+    });
   });
-  saveJSON("vxt:saved", list.slice(0, 500));
-  toast("saved locally");
+  document.getElementById("playlist-new-name").value = "";
+  if (!dialog.open) dialog.showModal();
+}
+
+function getQueue() {
+  const queue = loadJSON("vxt:queue", null);
+  return queue && Array.isArray(queue.items) && queue.items.length ? queue : null;
+}
+
+function setQueue(items, index, name, shuffle = false, loop = false) {
+  const queue = { items: items.map(videoEntry), index, name, shuffle, loop };
+  saveJSON("vxt:queue", queue);
+  return queue;
+}
+
+function playQueue(items, startIndex, name, shuffle = false) {
+  let ordered = [...items];
+  let index = startIndex;
+  if (shuffle) {
+    ordered = ordered
+      .map((v) => [Math.random(), v])
+      .sort((a, b) => a[0] - b[0])
+      .map((pair) => pair[1]);
+    index = 0;
+  }
+  const queue = setQueue(ordered, index, name, shuffle, getQueue()?.loop || false);
+  location.hash = `#/watch/${queue.items[queue.index].id}`;
+}
+
+function queueAdvance(delta) {
+  const queue = getQueue();
+  if (!queue) return false;
+  let next = queue.index + delta;
+  if (next >= queue.items.length) {
+    if (!queue.loop) return false;
+    next = 0;
+  }
+  if (next < 0) next = queue.loop ? queue.items.length - 1 : 0;
+  queue.index = next;
+  saveJSON("vxt:queue", queue);
+  location.hash = `#/watch/${queue.items[next].id}`;
   return true;
+}
+
+async function fetchRemotePlaylist(id) {
+  const { data, base, backend } = await apiAny((b) => b === "invidious"
+    ? `/api/v1/playlists/${encodeURIComponent(id)}`
+    : `/playlists/${encodeURIComponent(id)}`);
+  if (backend === "invidious") {
+    return {
+      name: data.title || "playlist",
+      author: data.author || "",
+      items: normItems(data.videos, base, backend)
+    };
+  }
+  return {
+    name: data.name || "playlist",
+    author: data.uploader || "",
+    items: normItems(data.relatedStreams, base, backend)
+  };
+}
+
+function extractPlaylistId(input) {
+  const s = String(input || "").trim();
+  if (/^(PL|UU|OL|RD)[A-Za-z0-9_-]{10,}$/.test(s)) return s;
+  try {
+    const u = new URL(s);
+    const list = u.searchParams.get("list");
+    if (list && /^[A-Za-z0-9_-]{10,}$/.test(list)) return list;
+  } catch {}
+  return null;
 }
 
 async function loadSponsorSegments(id) {
@@ -476,6 +619,58 @@ function embedHTML(id) {
     sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
     allow="accelerometer; autoplay; encrypted-media; picture-in-picture; fullscreen"
     allowfullscreen></iframe>`;
+}
+
+function queuePanelHTML(currentId) {
+  const queue = getQueue();
+  if (!queue || !queue.items.some((v) => v.id === currentId)) return "";
+  const index = queue.items.findIndex((v) => v.id === currentId);
+  if (index !== queue.index) {
+    queue.index = index;
+    saveJSON("vxt:queue", queue);
+  }
+  return `
+  <div class="queue-panel">
+    <div class="queue-head">
+      <strong>${esc(queue.name || "queue")}</strong>
+      <span class="meta">${index + 1} / ${queue.items.length}</span>
+      <span class="spacer"></span>
+      <button type="button" id="queue-loop" class="${queue.loop ? "subbed" : ""}">loop</button>
+      <button type="button" id="queue-clear">clear</button>
+    </div>
+    <div class="queue-list">
+      ${queue.items.map((v, i) => `
+        <a class="queue-item${i === index ? " current" : ""}" href="#/watch/${v.id}">
+          <span class="meta">${i === index ? "▶" : i + 1}</span>
+          <span class="queue-title">${esc(v.title)}</span>
+        </a>`).join("")}
+    </div>
+    <div class="queue-nav">
+      <button type="button" id="queue-prev">prev</button>
+      <button type="button" id="queue-next">next</button>
+    </div>
+  </div>`;
+}
+
+function wireQueuePanel() {
+  const loopBtn = document.getElementById("queue-loop");
+  if (loopBtn) loopBtn.addEventListener("click", () => {
+    const queue = getQueue();
+    if (!queue) return;
+    queue.loop = !queue.loop;
+    saveJSON("vxt:queue", queue);
+    loopBtn.classList.toggle("subbed", queue.loop);
+    toast(queue.loop ? "queue loop on" : "queue loop off");
+  });
+  const clearBtn = document.getElementById("queue-clear");
+  if (clearBtn) clearBtn.addEventListener("click", () => {
+    localStorage.removeItem("vxt:queue");
+    route(true);
+  });
+  const prevBtn = document.getElementById("queue-prev");
+  if (prevBtn) prevBtn.addEventListener("click", () => queueAdvance(-1));
+  const nextBtn = document.getElementById("queue-next");
+  if (nextBtn) nextBtn.addEventListener("click", () => queueAdvance(1));
 }
 
 async function renderWatch(id) {
@@ -526,6 +721,7 @@ async function renderWatch(id) {
         <button id="mode-btn" type="button">${useEmbed ? "try stream player" : "use embed player"}</button>
         <button id="save-btn" type="button">${isSaved(id) ? "saved ✓" : "save"}</button>
         ${subButtonHTML({ id: video.authorId, name: video.author, avatar: "" })}
+        <button id="add-playlist-btn" type="button">add to playlist</button>
         <span class="spacer"></span>
         <button id="copy-btn" type="button">copy clean link</button>
         <a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer"><button type="button">open on youtube</button></a>
@@ -533,12 +729,15 @@ async function renderWatch(id) {
       ${video.description ? `<div class="desc">${linkify(video.description)}</div>` : ""}
     </div>
     <aside class="side">
+      ${queuePanelHTML(id)}
       <h2>up next</h2>
       ${video.related.length ? video.related.map(cardHTML).join("") : `<div class="meta">none loaded</div>`}
     </aside>
   </div>`;
 
   wireSubButton({ id: video.authorId, name: video.author, avatar: "" });
+  document.getElementById("add-playlist-btn").addEventListener("click", () => openPlaylistDialog(video));
+  wireQueuePanel();
   document.getElementById("save-btn").addEventListener("click", (e) => {
     e.target.textContent = toggleSaved(video) ? "saved ✓" : "save";
   });
@@ -623,7 +822,14 @@ async function renderWatch(id) {
         };
         dashPlayer.on(dashjs.MediaPlayer.events.ERROR, fail);
         dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-          const speed = document.getElementById("speed");
+          player.addEventListener("ended", () => {
+    const queue = getQueue();
+    if (queue && queue.items[queue.index] && queue.items[queue.index].id === id) {
+      if (!queueAdvance(1)) toast("queue finished");
+    }
+  });
+
+  const speed = document.getElementById("speed");
   if (speed) {
     player.playbackRate = Number(speed.value) || 1;
     speed.addEventListener("change", () => {
@@ -942,6 +1148,150 @@ function renderChannels() {
   });
 }
 
+function playlistCover(pl) {
+  const first = pl.videos.find((v) => v.thumbnail);
+  return first ? first.thumbnail : "";
+}
+
+function renderPlaylists() {
+  const playlists = getPlaylists();
+  document.title = "playlists · vxtube";
+  app.innerHTML = `
+    <div class="page-head">
+      <h1 class="page">playlists</h1>
+      <span class="spacer"></span>
+      <button id="new-playlist" type="button">new playlist</button>
+    </div>
+    <div class="grid">${playlists.map((pl) => `
+      <div class="card">
+        <a class="card-main" href="#/playlist/${encodeURIComponent(pl.id)}">
+          <div class="thumb">
+            ${playlistCover(pl) ? `<img src="${esc(playlistCover(pl))}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+            <span class="dur">${pl.videos.length} videos</span>
+          </div>
+          <div><h3>${esc(pl.name)}</h3></div>
+        </a>
+      </div>`).join("")}
+    </div>`;
+  document.getElementById("new-playlist").addEventListener("click", () => {
+    const name = prompt("playlist name");
+    if (name && name.trim()) {
+      const pl = createPlaylist(name);
+      location.hash = `#/playlist/${pl.id}`;
+    }
+  });
+}
+
+function renderPlaylist(id) {
+  const pl = getPlaylist(id);
+  if (!pl) {
+    app.innerHTML = `<div class="empty">playlist not found</div>`;
+    return;
+  }
+  document.title = `${pl.name} · vxtube`;
+  const watched = new Set(getList("vxt:history").map((v) => v.id));
+  app.innerHTML = `
+    <div class="page-head">
+      <h1 class="page">${esc(pl.name)}</h1>
+      <span class="meta">${pl.videos.length} videos</span>
+      <span class="spacer"></span>
+      ${pl.videos.length ? `
+        <button id="pl-play" type="button">play all</button>
+        <button id="pl-shuffle" type="button">shuffle</button>` : ""}
+      ${pl.builtin ? "" : `
+        <button id="pl-rename" type="button">rename</button>
+        <button id="pl-delete" type="button">delete</button>`}
+    </div>
+    ${pl.videos.length ? `<div class="playlist-rows">${pl.videos.map((v, i) => `
+      <div class="playlist-row">
+        <span class="meta">${i + 1}</span>
+        <a class="playlist-row-main" href="#/watch/${v.id}">
+          ${v.thumbnail ? `<img src="${esc(v.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+          <span>
+            <span class="playlist-row-title${watched.has(v.id) ? " watched-title" : ""}">${esc(v.title)}</span>
+            <span class="meta">${esc(v.author || "")}${v.duration ? " · " + fmtDuration(v.duration) : ""}</span>
+          </span>
+        </a>
+        <button type="button" class="row-btn" data-move="-1" data-index="${i}" title="move up">↑</button>
+        <button type="button" class="row-btn" data-move="1" data-index="${i}" title="move down">↓</button>
+        <button type="button" class="row-btn" data-remove="${i}" title="remove">✕</button>
+      </div>`).join("")}</div>`
+      : `<div class="empty">empty. use the + on any video card or add to playlist on the watch page.</div>`}`;
+  const playBtn = document.getElementById("pl-play");
+  if (playBtn) playBtn.addEventListener("click", () => playQueue(pl.videos, 0, pl.name));
+  const shuffleBtn = document.getElementById("pl-shuffle");
+  if (shuffleBtn) shuffleBtn.addEventListener("click", () => playQueue(pl.videos, 0, pl.name, true));
+  const renameBtn = document.getElementById("pl-rename");
+  if (renameBtn) renameBtn.addEventListener("click", () => {
+    const name = prompt("playlist name", pl.name);
+    if (name && name.trim()) {
+      const list = getPlaylists();
+      list.find((x) => x.id === id).name = name.trim();
+      savePlaylists(list);
+      renderPlaylist(id);
+    }
+  });
+  const deleteBtn = document.getElementById("pl-delete");
+  if (deleteBtn) deleteBtn.addEventListener("click", () => {
+    if (!confirm(`delete playlist "${pl.name}"?`)) return;
+    savePlaylists(getPlaylists().filter((x) => x.id !== id));
+    location.hash = "#/playlists";
+  });
+  app.querySelectorAll("[data-remove]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = getPlaylists();
+      list.find((x) => x.id === id).videos.splice(Number(btn.dataset.remove), 1);
+      savePlaylists(list);
+      renderPlaylist(id);
+    });
+  });
+  app.querySelectorAll("[data-move]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const list = getPlaylists();
+      const videos = list.find((x) => x.id === id).videos;
+      const from = Number(btn.dataset.index);
+      const to = from + Number(btn.dataset.move);
+      if (to < 0 || to >= videos.length) return;
+      [videos[from], videos[to]] = [videos[to], videos[from]];
+      savePlaylists(list);
+      renderPlaylist(id);
+    });
+  });
+}
+
+async function renderRemotePlaylist(id) {
+  setStatus("loading playlist…");
+  const { name, author, items } = await fetchRemotePlaylist(id);
+  setStatus(viaStatus());
+  document.title = `${name} · vxtube`;
+  app.innerHTML = `
+    <div class="page-head">
+      <h1 class="page">${esc(name)}</h1>
+      ${author ? `<span class="meta">${esc(author)}</span>` : ""}
+      <span class="meta">${items.length} videos</span>
+      <span class="spacer"></span>
+      ${items.length ? `
+        <button id="remote-play" type="button">play all</button>
+        <button id="remote-shuffle" type="button">shuffle</button>
+        <button id="remote-save" type="button">save copy</button>` : ""}
+    </div>
+    ${items.length ? `<div class="grid">${items.map((v) => cardHTML(v)).join("")}</div>`
+      : `<div class="empty">no videos came back for that playlist</div>`}`;
+  const playBtn = document.getElementById("remote-play");
+  if (playBtn) playBtn.addEventListener("click", () => playQueue(items, 0, name));
+  const shuffleBtn = document.getElementById("remote-shuffle");
+  if (shuffleBtn) shuffleBtn.addEventListener("click", () => playQueue(items, 0, name, true));
+  const saveBtn = document.getElementById("remote-save");
+  if (saveBtn) saveBtn.addEventListener("click", () => {
+    const pl = createPlaylist(name);
+    const list = getPlaylists();
+    list.find((x) => x.id === pl.id).videos = items.map(videoEntry);
+    savePlaylists(list);
+    toast(`saved as ${name}`);
+    location.hash = `#/playlist/${pl.id}`;
+  });
+}
+
 async function route(force = false) {
   const hash = location.hash || "#/";
   const parts = hash.replace(/^#\//, "").split("/").filter(Boolean);
@@ -989,8 +1339,17 @@ async function route(force = false) {
         </div>
         ${items.length ? `<div class="grid">${items.map((v) => cardHTML(v)).join("")}</div>` : `<div class="empty">no videos loaded</div>`}`;
       wireSubButton({ id: channelId, name, avatar });
+    } else if (page === "playlists") {
+      setStatus("");
+      renderPlaylists();
+    } else if (page === "playlist") {
+      setStatus("");
+      renderPlaylist(decodeURIComponent(arg));
+    } else if (page === "remote-playlist") {
+      await renderRemotePlaylist(decodeURIComponent(arg));
     } else if (page === "saved") {
-      renderGrid("saved (local only)", getList("vxt:saved"));
+      location.hash = "#/playlist/favorites";
+      return;
     } else if (page === "history") {
       const items = getList("vxt:history");
       renderGrid("history (local only)", items);
@@ -1017,7 +1376,33 @@ document.getElementById("search-form").addEventListener("submit", (e) => {
   const q = document.getElementById("search-input").value.trim();
   if (!q) return;
   const id = extractVideoId(q);
-  location.hash = id ? `#/watch/${id}` : `#/search/${encodeURIComponent(q)}`;
+  const playlistId = extractPlaylistId(q);
+  if (id) location.hash = `#/watch/${id}`;
+  else if (playlistId) location.hash = `#/remote-playlist/${playlistId}`;
+  else location.hash = `#/search/${encodeURIComponent(q)}`;
+});
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".card-add");
+  if (!btn) return;
+  e.preventDefault();
+  const video = cardRegistry.get(btn.dataset.add);
+  if (video) openPlaylistDialog(video);
+});
+
+document.getElementById("playlist-cancel").addEventListener("click", () => {
+  document.getElementById("playlist-dialog").close();
+});
+
+document.getElementById("playlist-dialog").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
+
+document.getElementById("playlist-form").addEventListener("submit", () => {
+  const name = document.getElementById("playlist-new-name").value.trim();
+  if (!name || !playlistDialogVideo) return;
+  const pl = createPlaylist(name);
+  toggleInPlaylist(pl.id, playlistDialogVideo);
 });
 
 const dialog = document.getElementById("settings");
