@@ -2,6 +2,8 @@
 
 a static youtube browser/player for cloudflare pages. no build step, no backend, no accounts, no analytics, no cookies set by the app itself.
 
+relies on public instances, which aren't very reliable. expect it to not work or fall back a lot.
+
 ## why?
 
 i was watching youtube on my xbox and thought "god, this is genuinely horrible. so many ads."
