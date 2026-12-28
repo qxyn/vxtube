@@ -2,6 +2,7 @@
 
 const PIPED_INSTANCES = [
   "https://api.piped.private.coffee",
+  "https://pipedapi.ducks.party",
   "https://pipedapi.kavin.rocks",
   "https://pipedapi.reallyaweso.me",
   "https://pipedapi.darkness.services"

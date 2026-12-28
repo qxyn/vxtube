@@ -1,5 +1,5 @@
-const CACHE = "vxtube-breakage-v2";
-const SHELL = ["./", "index.html", "style.css?v=breakage1", "app.js?v=breakage1", "dash.all.min.js", "icon.svg", "manifest.webmanifest"];
+const CACHE = "vxtube-breakage-v3";
+const SHELL = ["./", "index.html", "style.css?v=breakage1", "app.js?v=breakage2", "dash.all.min.js", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
